@@ -6,6 +6,7 @@
 import http from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { webUrl } from "./web-safety.mjs";
+import { createBackup, planImport, MAX_BACKUP_BYTES } from "./tracker-backup.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -784,6 +785,15 @@ function renderSettings() {
       '<div class="kv"><div class="kv-k">' + esc(k) + '</div><div class="kv-v" style="color:' + (/^Configured|^Found/.test(v) ? '#4ade80' : (/^Not set|^Missing/.test(v) ? 'var(--muted)' : 'var(--text)')) + '">' + esc(v) + '</div></div>'
     ).join('') + '</div>' +
     '<div id="imap-test-out" class="meta" style="margin-bottom:14px"></div>' +
+    '<div class="box" id="tracker-backup" style="margin-bottom:14px">' +
+      '<div class="box-t">Tracker backup</div>' +
+      '<p class="meta">Keep this JSON file private. It includes job details and outcome notes. Profile, CVs, settings and approvals stay on this device.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn" id="export-backup">Export Backup</button>' +
+        '<button class="btn" id="import-backup">Import Backup</button>' +
+        '<input type="file" id="backup-file" accept=".json,application/json" hidden>' +
+      '</div><div class="meta" role="status" id="backup-status"></div>' +
+    '</div>' +
     aiSummaryHtml +
     '<div class="box" style="margin-bottom:14px">' +
       '<div class="row-between" style="margin-bottom:8px;align-items:center;gap:8px">' +
@@ -817,6 +827,51 @@ function renderSettings() {
         '<pre class="code-pre">' + esc(bmCode.slice(0, 140)) + '...</pre>' +
       '</div>' +
     '</div>';
+  const backupStatus = el.querySelector('#backup-status');
+  el.querySelector('#export-backup').onclick = async () => {
+    try {
+      const response = await fetch('/api/backup');
+      if (!response.ok) throw Error((await response.json()).error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'job-tracker.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      backupStatus.textContent = 'Backup download requested.';
+    } catch (err) { backupStatus.textContent = err.message; }
+  };
+  const picker = el.querySelector('#backup-file');
+  const importButton = el.querySelector('#import-backup');
+  importButton.onclick = () => picker.click();
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    picker.value = '';
+    if (file.size > ${MAX_BACKUP_BYTES}) {
+      backupStatus.textContent = 'Choose a backup of 10 MiB or less.';
+      return;
+    }
+    importButton.disabled = true;
+    const upload = async dryRun => {
+      const response = await fetch('/api/import?dryRun=' + dryRun, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file,
+      });
+      const result = await response.json();
+      if (!result.ok) throw Error(result.error);
+      return result;
+    };
+    const count = (n, label) => n + ' ' + label + (n === 1 ? '' : 's');
+    try {
+      const preview = await upload(true);
+      const summary = count(preview.added, 'new job') + ', ' + count(preview.duplicates, 'duplicate') + ' skipped.';
+      backupStatus.textContent = summary + ' No changes made.';
+      if (!preview.added || !confirm(summary + ' Add to your tracker?')) return;
+      const saved = await upload(false);
+      await load();
+      el.querySelector('#backup-status').textContent = 'Imported ' + count(saved.added, 'job') + '. Skipped ' + count(saved.duplicates, 'duplicate') + '.';
+    } catch (err) { backupStatus.textContent = err.message; }
+    finally { importButton.disabled = false; }
+  };
   el.querySelector('#btn-test-imap').onclick = async e => {
     e.target.textContent = 'Testing...';
     const out = el.querySelector('#imap-test-out');
@@ -1067,12 +1122,12 @@ load();
 </html>`;
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 1024 * 1024) throw new SyntaxError("Request too large");
+    if (size > limit) throw new SyntaxError("Request too large");
     chunks.push(chunk);
   }
   const payload = size ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
@@ -1165,6 +1220,35 @@ async function handleRequest(req, res) {
   }
   if (req.method === "GET" && url.pathname === "/api/health") {
     return send(200, { ok: true });
+  }
+  if (req.method === "GET" && url.pathname === "/api/backup") {
+    const jobs = loadTracker({ strict: true });
+    let backup;
+    try {
+      backup = createBackup(jobs);
+    } catch {
+      return send(422, { ok: false, error: "Check the tracker for invalid job records before exporting." });
+    }
+    if (Buffer.byteLength(JSON.stringify(backup)) > MAX_BACKUP_BYTES) {
+      return send(413, { ok: false, error: "Tracker exceeds the 10 MiB backup limit." });
+    }
+    res.setHeader("Content-Disposition", 'attachment; filename="job-tracker.json"');
+    return send(200, backup);
+  }
+  if (req.method === "POST" && url.pathname === "/api/import") {
+    const mode = url.searchParams.get("dryRun") ?? "true";
+    if (mode !== "true" && mode !== "false") return send(400, { ok: false, error: "Invalid preview mode." });
+    const backup = await readJson(req, MAX_BACKUP_BYTES);
+    const jobs = loadTracker({ strict: true });
+    let plan;
+    try {
+      plan = planImport(backup, jobs);
+    } catch (error) {
+      return send(400, { ok: false, error: error.message });
+    }
+    const dryRun = mode === "true";
+    if (!dryRun && plan.added.length) saveTracker([...jobs, ...plan.added]);
+    return send(200, { ok: true, dryRun, added: plan.added.length, duplicates: plan.duplicates });
   }
   if (req.method === "GET" && url.pathname === "/api/data") {
     const p = loadProfile();

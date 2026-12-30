@@ -233,6 +233,36 @@ try {
   assert.equal(submissions,1);
   await api("/api/status",{id:job.id,status:"Interview",interviewAt:"2027-01-15T15:00:00Z"});
   assert.match(await (await api("/api/calendar-all.ics")).text(), /BEGIN:VEVENT/);
+  const exported = await api("/api/backup");
+  assert.match(exported.headers.get("content-disposition"), /attachment.*job-tracker\.json/);
+  const backup = await exported.json();
+  assert.deepEqual(Object.keys(backup).sort(), ["jobs", "version"]);
+  assert.ok(backup.jobs.some(row => row.id === job.id && row.status === "Interview"));
+  const original = helpers.loadTracker();
+  const incoming = { id: "new-role", title: "Assistant", company: "Example Shop", status: "Ready to Apply" };
+  const restore = { version: 1, jobs: [backup.jobs[0], incoming] };
+  const preview = await (await api("/api/import", restore)).json();
+  assert.deepEqual(preview, { ok: true, dryRun: true, added: 1, duplicates: 1 });
+  for (const payload of ["{", " ".repeat(10 * 1024 * 1024 + 1) + JSON.stringify(restore)]) {
+    const invalid = await fetch(base + "/api/import?dryRun=false", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: payload,
+    });
+    assert.equal(invalid.status, 400);
+  }
+  await api("/api/import?dryRun=false", { version: 1, jobs: [incoming, {}] }, 400);
+  assert.deepEqual(helpers.loadTracker(), original);
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const download = page.waitForEvent("download");
+  await page.getByText("Export Backup", { exact: true }).click();
+  const backupPath = await (await download).path();
+  assert.deepEqual(JSON.parse(await readFile(backupPath, "utf8")), backup);
+  const choose = page.waitForEvent("filechooser");
+  await page.getByText("Import Backup", { exact: true }).click();
+  await (await choose).setFiles({ name: "jobs.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(restore)) });
+  await page.getByText("Imported 1 job. Skipped 1 duplicate.", { exact: true }).waitFor();
+  assert.deepEqual(helpers.loadTracker(), [...original, incoming]);
+  assert.equal((await (await api("/api/import?dryRun=false", restore)).json()).added, 0);
   assert.deepEqual(browserErrors,[]);
   console.log("Fresh dashboard, India discovery, batch CV approval, exact CV upload, review-only prefill, opt-in auto-apply, Greenhouse and Ashby handoff, challenge holds, email preview, PDF and calendar smoke passed.");
 } finally {

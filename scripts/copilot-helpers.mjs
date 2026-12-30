@@ -95,13 +95,15 @@ export function saveAiPreferences(prefs) {
   fs.writeFileSync(AI_PREFS_FILE, JSON.stringify(prefs, null, 2), "utf8");
 }
 
-export function loadTracker() {
+export function loadTracker({ strict = false } = {}) {
   ensureDirs();
   if (!fs.existsSync(TRACKER_FILE)) return [];
   try {
     const data = JSON.parse(fs.readFileSync(TRACKER_FILE, "utf8"));
-    return Array.isArray(data) ? data : [];
-  } catch {
+    if (!Array.isArray(data)) throw new TypeError("Invalid tracker format");
+    return data;
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }

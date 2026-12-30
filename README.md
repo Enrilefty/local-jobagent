@@ -34,6 +34,14 @@ Open **http://127.0.0.1:4456**, go to **My Profile → Edit Profile**, add your 
 
 > **No Git / one-click launchers:** Download the [latest Release ZIP](https://github.com/sdhbyf2/local-jobagent/releases), extract it, and double-click **`start-windows.bat`** (Windows) or **`start.command`** (macOS/Linux) — it checks Node 20+, runs `npm ci` on first launch, and starts the dashboard.
 
+### Move or back up the tracker
+
+In **Settings → Tracker backup**, choose **Export Backup**. Keep the JSON file private. It can contain recruiter contact details, outcome messages and notes. On the destination installation, choose **Import Backup**, select the file and review the counts before confirming.
+
+The import adds jobs in file order and keeps existing rows. A matching ID or nonempty application URL counts as a duplicate, including repeats within the file. Invalid rows reject the whole import. The file contains portable job records only. Profile, CV files and approvals, provider settings, sent log and calendar sync IDs stay on the original installation.
+
+For local scripts, `GET /api/backup` downloads a version 1 JSON object with a `jobs` array (10 MiB limit). POST the same JSON with `Content-Type: application/json` to `/api/import` for a read-only preview. Use `/api/import?dryRun=false` to validate again and add the jobs. Both return `added` and `duplicates` counts.
+
 ---
 
 ## How It Works
@@ -119,7 +127,7 @@ Full matrix & caveats: [`JOB_BOARD_SUPPORT.md`](./JOB_BOARD_SUPPORT.md).
 | **Insights** | Response rates &amp; interview conversion by job board and matched keyword |
 | **Add Job** | Log any local, blue-collar, shift, or external board job with optional contact email &amp; JD |
 | **My Profile** | Contact info, **Portfolio URL**, licences (`CSCS`, Forklift, DBS, SIA, First Aid), shifts, right-to-work, CTC, RSS feeds &amp; screening answers |
-| **Settings** | Read-only `.env.local` status, **Test IMAP Connection**, IMAP/SMTP presets (Gmail/Yahoo/Fastmail), **Save Job** bookmarklet &amp; **AI Routing** (`/models`, warnings, 1-click swap) |
+| **Settings** | Tracker backup and import, read-only `.env.local` status, **Test IMAP Connection**, IMAP/SMTP presets (Gmail/Yahoo/Fastmail), **Save Job** bookmarklet &amp; **AI Routing** (`/models`, warnings, 1-click swap) |
 
 </details>
 
